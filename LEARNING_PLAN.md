@@ -62,7 +62,7 @@ Build the 3 app images once and load them into kind (`kind load docker-image <na
 - Install **metrics-server**, add an **HPA** on inventory-app, load test with `hey` or a curl loop
 - **Done when:** `helm install` / `helm uninstall` brings the stack up/down in one command
 
-## Day 7 — Rebuild and stretch (3-4)
+## Day 7 — Rebuild and stretch (3-4-5)
 - Delete the cluster, rebuild everything from your YAML/chart without notes, and write down where you got stuck
 - Pick one stretch topic:
   - **RBAC:** a ServiceAccount that can only read Pods in `crud`
