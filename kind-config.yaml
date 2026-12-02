@@ -1,5 +1,6 @@
 # kind cluster: 4 nodes (1 control-plane + 3 workers), ingress-ready
 # Create:  kind create cluster --config kind-config.yaml
+# Join Context: kubectl config use-context kind-dev
 # Delete:  kind delete cluster --name dev
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
