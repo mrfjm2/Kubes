@@ -1,4 +1,5 @@
-# kind cluster: 4 nodes (1 control-plane + 3 workers), ingress-ready
+# kind cluster: 4 nodes (1 control-plane + 3 workers)
+# Port mappings, ingress-ready label and Calico CNI get added on Day 5
 # Create:  kind create cluster --config kind-config.yaml
 # Join Context: kubectl config use-context kind-dev
 # Delete:  kind delete cluster --name dev
