@@ -1,0 +1,22 @@
+# Header: Pod definition
+apiVersion: v1
+kind: Pod
+
+# Metadata: Who and what
+metadata:
+  name: db
+  labels:
+    app: db
+    tier: database
+
+# Spec: what should run
+spec:
+  containers:
+    - name: postgres
+      image: postgres:16-alpine
+      env:
+        - name: POSTGRES_PASSWORD
+          value: "newpass"
+      ports:
+        - containerPort: 5432
+
