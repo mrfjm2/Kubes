@@ -197,3 +197,224 @@ kubectl port-forward pod/mq 8083:15672     # localhost:8083 on the Mac → 15672
 kubectl apply --dry-run=server -f file.yaml   # API server checks it, creates nothing
 ```
 - Typos like `-env:` show up as `strict decoding error: unknown field "spec.containers[0].-env"`
+
+---
+
+## Day 2 — Part 1: App images
+
+```bash
+cp -r /tmp/crud-master-py/srcs apps                     # app code lives in my repo under apps/
+docker build -t inventory-app:v1 apps/inventory-app      # -t name:tag, path = folder with the Dockerfile
+docker build -t billing-app:v1 apps/billing-app
+docker build -t api-gateway-app:v1 apps/api-gateway-app
+kind load docker-image inventory-app:v1 billing-app:v1 api-gateway-app:v1 --name dev
+docker exec dev-worker crictl images | grep -E "inventory|billing|gateway"   # check inside a node
+```
+- kind nodes have their own image store (containerd). They can't see Docker's images on the Mac → `kind load` copies them into **every** node
+- No registry needed. Each time I rebuild, I need a new tag (`v2`) and another `kind load`
+- `crictl` = container tool inside the node, like `docker images` for containerd
+- `inventory-app:v1` becomes `docker.io/library/inventory-app:v1` (the default prefix for short names)
+- Always use a version tag, never `latest`
+
+---
+
+## Day 2 — Part 2: Deployments
+
+### Template
+```yaml
+apiVersion: apps/v1          # not v1! (kubectl api-resources | grep -i deployment)
+kind: Deployment             # kind is case-sensitive, always capitalized
+metadata:
+  name: web                  # Deployment name, can be anything
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: web               # ┐ these two must match
+  template:                  # │ (template can have extra labels)
+    metadata:                # │
+      labels:                # │
+        app: web             # ┘
+    spec:                    # = a normal Pod spec
+      containers:
+        - name: nginx
+          image: nginx:1.27
+          ports:
+            - containerPort: 80
+```
+Example file: `practice/deploy-web.yaml`
+
+### Commands
+```bash
+kubectl get deployments / replicasets / pods --show-labels
+kubectl scale deployment web --replicas=5       # quick, but the file wins on next apply
+kubectl rollout status deployment web           # watch an update finish
+kubectl rollout history deployment web          # list revisions
+kubectl rollout undo deployment web             # go back one revision
+kubectl rollout undo deployment web --to-revision=1
+```
+
+### How it works
+- Deployment → ReplicaSet → Pods. Names: `web` → `web-59b455d4bd` → `web-59b455d4bd-k4wr7`
+- The controller counts Pods **by label**, not by name. Delete a Pod → it makes a new one (self-healing)
+- `pod-template-hash` label is added automatically = fingerprint of the template. New template → new hash → new ReplicaSet
+- `READY` = running and ready, `UP-TO-DATE` = running the newest template, `AVAILABLE` = able to serve
+
+### Rolling update
+- Change the template (e.g. image) + `apply` → new ReplicaSet scales up, old one scales down, one Pod at a time
+- The old ReplicaSet stays at 0 replicas → that's what `rollout undo` uses
+- **Bad image** → the new Pod gets `ErrImagePull` / `ImagePullBackOff`, the rollout stops, and the old Pods keep serving (`READY 3/3`, `UP-TO-DATE 1`). No downtime
+- Only changes to `template` create a new revision. Changing `replicas` doesn't
+
+### The file is the source of truth
+- `kubectl scale` or `rollout undo` change the cluster but not the file → the next `apply` puts the file's values back
+- After an undo, fix the file too (in real teams: revert the commit in git), or the next `apply` brings the bad version back
+
+### rollout commands
+| Command | Use |
+|---|---|
+| `rollout status` | Wait and watch until an update finishes (or see it's stuck). CI/CD uses it to block until a deploy is done |
+| `rollout history` | List revisions. `--revision=2` shows what that revision contained |
+| `rollout undo` | Go back one revision. `--to-revision=N` jumps to a specific one |
+| `rollout restart` | Recreate all Pods one by one with the same image (e.g. after a ConfigMap change) |
+| `rollout pause` / `resume` | Stop a rollout halfway and continue later |
+- Add `kubernetes.io/change-cause: "why"` under the Deployment's `metadata.annotations` → shows in `history` instead of `<none>`
+
+---
+
+## Day 2 — Part 3: Namespace + Service
+
+### Namespace
+```yaml
+apiVersion: v1
+kind: Namespace          # capital N
+metadata:
+  name: crud
+```
+- A folder inside the cluster. Everything for the stack goes in `crud`
+- Add `namespace: crud` to each object's `metadata` (Deployment, Service). Pods land in their Deployment's namespace
+- Every command needs `-n crud` now (`kubectl get all -n crud`)
+
+### Service
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mq                 # = the DNS name
+  namespace: crud
+spec:
+  type: ClusterIP          # inside the cluster only (default)
+  selector:
+    app: mq                # send traffic to Pods with this label
+  ports:
+    - name: amqp
+      port: 5672           # what clients connect to
+      targetPort: amqp     # where it goes on the Pod (by name or number)
+```
+Example file: `k8s/rabbitmq/rabbitmq.yaml` (Deployment + Service, separated by `---`)
+
+- Pod IPs change when Pods are recreated. A Service gives a **fixed IP and name** in front of them
+- `containerPort` = what the app listens on, `targetPort` = where the Service sends traffic, `port` = what clients use
+- `port` can be anything (clients must use it). `targetPort` must be a port the app really listens on
+- Only 1 RabbitMQ replica: each Pod would be a separate broker with separate queues
+
+### IP ranges
+| Range | What | See it with |
+|---|---|---|
+| `172.20.0.x` | Nodes | `kubectl get nodes -o wide` |
+| `10.244.x.x` | Pods | `kubectl get pods -o wide` |
+| `10.96.x.x` | Services (fixed) | `kubectl get svc -n crud` |
+
+### Checking a Service
+```bash
+kubectl get endpoints mq -n crud        # which Pod IPs it sends to (old API, still works)
+kubectl get endpointslices -n crud      # newer API, same info
+kubectl port-forward -n crud svc/mq 15672   # no need to know the Pod name
+```
+- **Empty endpoints = the selector matches no Pod** (most common Service mistake)
+- `port-forward svc/...` picks one Pod and connects to it directly
+
+### DNS
+| From | Name that works |
+|---|---|
+| Same namespace (`crud`) | `mq` |
+| Another namespace | `mq.crud` or `mq.crud.svc.cluster.local` |
+- CoreDNS answers at `10.96.0.10` (the `kube-dns` Service)
+- The `NXDOMAIN` lines in `nslookup` are noise: it tries each search domain and prints the misses. One `Name:` / `Address:` hit is what counts
+- busybox `nslookup` doesn't always expand short names with a dot (`mq.crud`). Test with `wget` or the full name instead
+
+### Throwaway debug Pod
+```bash
+kubectl run tmp -n crud --rm -it --image=busybox:1.36 -- sh   # --rm = deleted on exit
+nslookup mq
+wget -qO- http://mq:15672 | head -5
+```
+
+---
+
+## Day 2 — Part 4: inventory-app (2 containers in 1 Pod)
+
+Files: `k8s/inventory/deployment.yaml`, `k8s/inventory/service.yaml`
+
+```yaml
+      containers:                     # a list → several containers in one Pod
+        - name: inventory-app
+          image: inventory-app:v1     # my own image, loaded with kind load
+          env:
+            - name: APP_PORT
+              value: "8000"           # env values must be strings → quote numbers
+            ...
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - name: POSTGRES_USER     # read by the postgres image itself
+              value: "user01"
+            ...
+```
+- Containers in one Pod **share the network** → the app reaches Postgres at `localhost:5432`
+- Postgres *creates* `user01` / `inventory_db` at first start, the app *logs in* with the same values → they must match
+- The Service only exposes 8000. Postgres isn't reachable from outside the Pod
+- Where env vars come from: `grep -rn getenv apps/<app>` for the names, `.env.example` for the values, image docs for `POSTGRES_*`
+
+### Commands
+```bash
+kubectl apply -f k8s/inventory/                              # apply every file in a folder
+kubectl logs -n crud deploy/inventory -c inventory-app       # -c = which container
+kubectl logs -n crud deploy/inventory -c inventory-app --previous   # the run that crashed
+kubectl exec -n crud deploy/inventory -c postgres -- psql -U user01 -d inventory_db -c "SELECT * FROM movies;"
+kubectl port-forward -n crud svc/inventory 8000
+curl localhost:8000/api/movies
+curl -X POST -H "Content-Type: application/json" -d '{"title": "Inception", "description": "dreams"}' localhost:8000/api/movies
+curl localhost:8000/api/movies/1
+```
+
+### Startup restarts
+- `READY 1/2` = one of the two containers is up
+- The app starts faster than Postgres → can't connect → crashes → restarts → CrashLoopBackOff → eventually `2/2`
+- Postgres is slow on first start: it runs a temporary server to create the user/DB, stops it, then starts for real
+- Fixed properly on Day 4 (probes) and Day 3 (separate DB Pod)
+
+---
+
+## Day 2 — Part 5: Scale it and break it
+
+### Scaling a Pod that holds its own database
+- 3 replicas = 3 Pods = **3 separate Postgres databases**
+- The Service spreads requests randomly across Pods → the same `GET` returns different data each time
+- A movie added through `port-forward` only lands in **one** Pod's DB → shows up in about 1 out of 3 answers
+- Every rollout / restart / crash replaces the Pod → its database starts empty → data lost
+- → Day 3: Postgres in its own Pod + a PVC
+
+### A broken app that Kubernetes thinks is fine
+- `APP_PORT=9000` → app listens on 9000, Service sends to 8000 → `Empty reply` / `Connection refused`
+- But the process is alive → Pod `2/2 Running` → `rollout status` says **successfully rolled out** → old working Pod deleted → outage
+- Compare: `nginx:9.99` never started → rollout stopped by itself → no downtime
+- Without probes, Kubernetes only checks "is the process alive?", not "does the app answer?"
+- → Day 4: a readiness probe on `:8000` would have stopped this rollout
+
+### Mistakes I made (and what they taught)
+- `rollout undo` fixed the cluster but not the file → the next `apply` (to scale) rolled the broken version out again. **Always fix the file after an undo**
+- `port-forward` is tied to one Pod. After a rollout it dies (`lost connection to pod`) → wait for `rollout status`, then start a new one
+- `port-forward` holds the terminal → run `curl` in a second terminal (Cmd+T)
+- Port already in use → `lsof -i :8000`, then `kill <PID>`. Or use another local port (`8001:8000`)
+- `undo` reuses the old ReplicaSet (same hash), it doesn't build a new one
