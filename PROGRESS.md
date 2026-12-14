@@ -21,7 +21,7 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started
 - ✅ **Day 1 check:** created, inspected and deleted the RabbitMQ Pod from my own YAML
   - To tighten: kubectl command grammar (`<verb> <type> <name>`) and `port-forward LOCAL:REMOTE`
 
-## Day 2 — Deployments, Services, Namespaces
+## Day 2 — Deployments, Services, Namespaces ✅
 
 - ✅ **Part 1: Build the app images**
   - Clone crud-master-py, build the 3 images with a `:v1` tag, `kind load` them into the cluster
@@ -40,10 +40,31 @@ Legend: ✅ done · 🔄 in progress · ⬜ not started
 - ✅ **Part 5: Scale it and break it**
   - Scale inventory-app to 3 and see that each replica has its own database
   - Change an env var, roll it out, then `rollout undo`
-- ⬜ **Day 2 check:** `curl localhost:8000/api/movies` works through `port-forward`, all YAML saved under `k8s/`
+- ✅ **Day 2 check:** `curl localhost:8000/api/movies` works through `port-forward`, all YAML saved under `k8s/`
+
+## Day 3 — Config, Secrets, storage
+
+- ✅ **Part 1: Code change + v2 images**
+  - inventory-app and billing-app read the DB host from an env var instead of `localhost`
+  - Build `:v2`, `kind load` it
+- ✅ **Part 2: Postgres in its own Pod**
+  - `inventory-db` Deployment + Service, inventory-app connects by name
+  - Scale inventory to 3 and repeat the loop → every answer shows the same data
+- ✅ **Part 3: ConfigMap + Secret**
+  - Move settings into a ConfigMap and passwords into a Secret
+  - `envFrom` vs `env`, which one wins, `APP_PORT` per app
+- ⬜ **Part 4: Storage (PVC)**
+  - Give `inventory-db` a PersistentVolumeClaim
+  - Delete the Pod → the data survives (the `test_db` test, done right)
+- ⬜ **Part 5: StatefulSet**
+  - `billing-db` as a StatefulSet with its own volume
+  - Compare with a Deployment: stable names (`billing-db-0`), one volume per Pod
+- ⬜ **Part 6: Full stack**
+  - Deploy billing-app and api-gateway-app
+  - `POST /api/movies` through the gateway, `POST /api/billing/` → the order lands in the billing DB
+- ⬜ **Day 3 check:** the full flow works through the gateway, and data survives a Pod restart
 
 ## Rest of the week
-- ⬜ **Day 3: Config and storage.** Split Postgres into its own Pods, add ConfigMap, Secret, PVC and StatefulSet, deploy billing and gateway, test the full flow
 - ⬜ **Day 4: Health and debugging.** Add probes and resource limits, break things on purpose and fix them
 - ⬜ **Day 5: Ingress and NetworkPolicies.** Rebuild the cluster with ports and Calico, reach the API without `port-forward`
 - ⬜ **Day 6: Helm and autoscaling.** Use a public chart, build my own chart, add an HPA

@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: crud-config
+  namespace: crud
+data:                               # key: value pairs, all strings
+  INVENTORY_DB_HOST: "inventory-db"
+  INVENTORY_DB_NAME: "inventory_db"
+  BILL_DB_HOST: "billing-db"        # for Part 5
+  BILLING_DB_NAME: "billing_db"
+  INVENTORY_APP_HOST: "inventory"   # for the gateway (Part 6)
+  INVENTORY_APP_PORT: "8000"
+  RABBITMQ_HOST: "mq"
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_QUEUE: "billing_queue"
+  PYTHONUNBUFFERED: "1"

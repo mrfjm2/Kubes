@@ -4,7 +4,7 @@ metadata:
   name: inventory
   namespace: crud
 spec:
-  replicas: 1
+  replicas: 3
   selector:
     matchLabels:
       app: inventory
@@ -15,30 +15,15 @@ spec:
     spec:
       containers:
         - name: inventory-app
-          image: inventory-app:v1
+          image: inventory-app:v2
           ports:
             - containerPort: 8000
               name: http
+          envFrom:
+            - configMapRef:
+                name: crud-config
+            - secretRef:
+                name: crud-secrets
           env:
             - name: APP_PORT
               value: "8000"
-            - name: INVENTORY_DB_USER
-              value: "user01"
-            - name: INVENTORY_DB_PASSWORD
-              value: "password"
-            - name: INVENTORY_DB_NAME
-              value: "inventory_db"
-            - name: PYTHONUNBUFFERED
-              value: "1"
-        - name: postgres
-          image: postgres:16-alpine
-          ports:
-            - containerPort: 5432
-              name: postgres
-          env:
-            - name: POSTGRES_USER
-              value: "user01"
-            - name: POSTGRES_PASSWORD
-              value: "password"
-            - name: POSTGRES_DB
-              value: "inventory_db"

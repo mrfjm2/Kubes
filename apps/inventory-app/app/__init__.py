@@ -7,8 +7,8 @@ from app.movies import bp as bp_movies
 DB_URI = (
     "postgresql://"
     f'{os.getenv("INVENTORY_DB_USER")}:{os.getenv("INVENTORY_DB_PASSWORD")}'
-    f'@localhost:5432/{os.getenv("INVENTORY_DB_NAME")}'
-)
+    f'@{os.getenv("INVENTORY_DB_HOST", "localhost")}:5432/{os.getenv("INVENTORY_DB_NAME")}'
+    )
 
 
 def create_app(test_config=None):

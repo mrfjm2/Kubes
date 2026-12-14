@@ -418,3 +418,123 @@ curl localhost:8000/api/movies/1
 - `port-forward` holds the terminal → run `curl` in a second terminal (Cmd+T)
 - Port already in use → `lsof -i :8000`, then `kill <PID>`. Or use another local port (`8001:8000`)
 - `undo` reuses the old ReplicaSet (same hash), it doesn't build a new one
+
+---
+
+## Day 3 — Part 1: Code change + v2 images
+
+### The change
+```python
+# apps/inventory-app/app/__init__.py
+f'@{os.getenv("INVENTORY_DB_HOST", "localhost")}:5432/{os.getenv("INVENTORY_DB_NAME")}'
+# apps/billing-app/server.py
+f'@{os.getenv("BILL_DB_HOST", "localhost")}:5432/{BILLING_DB_NAME}'
+```
+- Connection string: `postgresql://user:password@HOST:5432/database`
+- Before: user, password, database came from env vars, but the host was typed as `localhost`
+- `localhost` = the same Pod → only works while Postgres is a container in the app's Pod
+- Now the host comes from an env var → set it to a Service name (`inventory-db`) in the Deployment
+- `os.getenv("X", "localhost")` → value of `X`, or `"localhost"` **if X isn't set**. It's a default, not a backup DB: if the host is set but down, the app crashes (it doesn't try localhost)
+- f-string: `f'...{expr}...'` puts the value of `expr` into the text. Strings on separate lines inside `( )` are joined
+- Rule: anything that changes between environments (hosts, ports, passwords) comes from env vars, not code
+
+### Build + load
+```bash
+docker build -t inventory-app:v2 apps/inventory-app
+docker build -t billing-app:v2 apps/billing-app
+kind load docker-image inventory-app:v2 billing-app:v2 --name dev
+docker exec dev-worker crictl images | grep -E "inventory|billing"   # v1 and v2 both there
+```
+- New code → new tag. Never overwrite a tag that nodes already have
+- Rebuild was ~3s: Docker reused the cached layers (`CACHED`) and only re-ran `COPY . .`, because only the code changed. `requirements.txt` didn't → pip install was skipped
+- `docker exec dev-worker crictl images` = list images **inside the node** (containerd). Proves `kind load` worked
+
+---
+
+## Day 3 — Part 2: Postgres in its own Pod
+
+Files: `k8s/postgres/inventory-db.yaml` (Deployment + Service), `k8s/inventory/deployment.yaml` (v2, one container)
+
+```
+inventory Pod 1 ┐
+inventory Pod 2 ┼──▶ Service "inventory-db":5432 ──▶ inventory-db Pod (postgres)
+inventory Pod 3 ┘
+```
+- inventory-app:v2 + env `INVENTORY_DB_HOST: "inventory-db"` → connects to the Service by name instead of `localhost`
+- The inventory Pod has one container again → `1/1` instead of `2/2`
+- `postgres:16-alpine` is the official image from Docker Hub, pulled automatically. I only build my own apps
+- Service `selector` picks **Pods** by label. `name` = DNS name. `port` = what clients use, `targetPort` = the container port (by name)
+- Result: 3 app replicas, **1** database → the same data from every Pod (8/8, vs 3/8 on Day 2). New Pods see data that was added before they existed
+- DB started first → app Pods start with 0 restarts
+
+### Lessons from mistakes
+- Folder typo (`postegres`) → `apply` found no file → no DB Pod → app crashed. If a Pod can't reach something, check that the thing exists: `kubectl get pods -n crud`
+- **CrashLoopBackOff waits longer after each crash** (10s, 20s, 40s ... 5 min). When the cause is fixed, skip the wait: `kubectl rollout restart deployment <name> -n crud` (or delete the Pod)
+- `rollout restart` adds a timestamp to the template → new ReplicaSet hash → Pods replaced one by one
+- A scaling test with `replicas: 1` proves nothing. Check `kubectl get pods` first
+
+### Still missing
+- `inventory-db` keeps data in the container → a restart of that Pod loses everything → PVC (Part 4)
+- Passwords are plain env vars → Secret (Part 3)
+
+---
+
+## Day 3 — Part 3: ConfigMap + Secret
+
+Files: `k8s/config/configmap.yaml` (`crud-config`), `k8s/config/secret.yaml` (`crud-secrets`)
+
+| Object | For |
+|---|---|
+| ConfigMap | Normal settings: hosts, ports, DB names, queue name |
+| Secret | Users, passwords |
+- One place for each value instead of copies in every Deployment
+
+### Secret file
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: crud-secrets
+  namespace: crud
+type: Opaque          # generic key/value (other types: kubernetes.io/tls, kubernetes.io/dockerconfigjson)
+stringData:           # plain text in → Kubernetes stores it base64-encoded under data:
+  RABBITMQ_PASSWORD: "password"
+```
+- `data:` = I base64-encode values myself. `stringData:` = plain text, encoded for me. Reading back always shows `data:`
+
+### Using them in a container
+```yaml
+          envFrom:                       # Way 1: every key, same names
+            - configMapRef:
+                name: crud-config
+            - secretRef:
+                name: crud-secrets
+          env:                           # Way 2: one key, can rename
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:            # (configMapKeyRef for a ConfigMap)
+                  name: crud-secrets
+                  key: INVENTORY_DB_PASSWORD
+            - name: APP_PORT             # per-app value
+              value: "8000"
+```
+- `envFrom` = quick, but the container gets **all** keys (inventory also sees billing's password)
+- `valueFrom` = precise, and the only way to rename (Postgres/RabbitMQ images expect their own names)
+- Same name in both → **`env` wins** over `envFrom` → shared defaults + per-app overrides
+- ConfigMap/Secret must exist **before** the Pods → otherwise `CreateContainerConfigError`
+- Changing a ConfigMap/Secret does **not** update env vars in running Pods → `kubectl rollout restart deployment <name> -n crud`
+
+### Checking
+```bash
+kubectl exec -n crud deploy/inventory -- env | grep -E "DB_|RABBIT" | sort
+kubectl describe pod -n crud -l app=inventory-db | grep -A4 Environment     # shows the source, not the value
+kubectl get secret crud-secrets -n crud -o jsonpath='{.data.RABBITMQ_PASSWORD}' | base64 -d
+```
+- **base64 is encoding, not encryption.** Anyone allowed to `get secret` can read every password → limit who can read Secrets with RBAC (Day 7 stretch). Real clusters also encrypt Secrets in etcd
+- The `%` after decoded output = zsh showing "no newline at the end", not part of the value
+
+### Surprise: Service env vars
+- Kubernetes adds env vars for every Service in the namespace that existed when the Pod started: `INVENTORY_DB_SERVICE_HOST`, `INVENTORY_DB_PORT=tcp://10.96.x.x:5432`, ...
+- Old Docker-links style. Gotcha: an app reading `<SERVICE>_PORT` expecting a number would get `tcp://...`
+- Turn off with `enableServiceLinks: false` in the Pod spec. Use DNS names instead (what this stack does)
+

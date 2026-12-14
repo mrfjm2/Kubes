@@ -23,9 +23,15 @@ spec:
               name: management
           env:
             - name: RABBITMQ_DEFAULT_USER
-              value: "rabbit"
+              valueFrom:
+                secretKeyRef:
+                  name: crud-secrets
+                  key: RABBITMQ_USER
             - name: RABBITMQ_DEFAULT_PASS
-              value: "password"
+              valueFrom:
+                secretKeyRef:
+                  name: crud-secrets
+                  key: RABBITMQ_PASSWORD
 ---
 apiVersion: v1
 kind: Service
